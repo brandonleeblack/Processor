@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MIPS pipeline viewer</title>
+<meta name="claude:search" content="Interactive viewer for a 5-stage pipelined MIPS processor. Pick a test program and step it clock cycle by clock cycle to see which instruction sits in IF, ID, EX, MEM and WB, with stalls, squashes and forwarding paths lit on a datapath schematic. Shows a pipeline timing chart, the register file, HI/LO and data memory, all from Verilog simulation traces. Similar to a pipeline diagram or a logic analyzer view.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering lab tool, exact and quiet
+   IDEA the student's own datapath drawing, come alive like a logic analyzer stepping a clock
+   PICTURE the schematic, wires lit by what the hardware did this cycle: green forwarding, red hazard, blue control
+   COLOUR paper white (night: graphite), ink, the drawing's blue / red / green, orange for squashes
+   TYPE IBM Plex Sans for the page, IBM Plex Mono for instructions and values
+   LAYOUT controls bar, schematic full width, then cycle notes + timing chart beside registers, memory and source; stacks on a phone */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#111418);--panel:light-dark(#f6f7f9,#191d23);--ink:light-dark(#121417,#e9ecf0);--mute:light-dark(#5d6470,#98a1ad);--line:light-dark(#d9dde3,#2c323b);--wire:light-dark(#a3aab5,#4a525e);--blk:light-dark(#ffffff,#161a1f);--blue:light-dark(#1d48d6,#6f93ff);--red:light-dark(#d32020,#ff5b5b);--green:light-dark(#0f9a45,#3fd27c);--orange:light-dark(#e07800,#ffa43a);--ten:light-dark(#fff1f1,#3a1717)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+.mono,code,.asm{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace}
+header{padding:20px max(3vw,16px) 8px;display:flex;flex-wrap:wrap;gap:12px 28px;align-items:end;justify-content:space-between}
+h1{font-size:clamp(28px,3.4vw,40px);line-height:1.05;letter-spacing:-.02em;margin:0 0 6px}
+header p{margin:0;color:var(--mute);max-width:62ch}
+.stats{display:flex;flex-wrap:wrap;gap:6px 22px}
+.stat b{display:block;font-size:24px;line-height:1.1;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--mute)}
+.bar{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(6px);border-block:1px solid var(--line);padding:8px max(3vw,16px);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+select,button{font:inherit;font-size:16px;color:var(--ink);background:var(--blk);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 12px;cursor:pointer}
+button:hover,select:hover{border-color:var(--mute)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:1px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.grp{display:flex;gap:4px;flex-wrap:wrap}
+.cyc{font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600;min-width:9.5em}
+input[type=range]{flex:1 1 200px;accent-color:var(--blue);height:44px}
+.flags{display:flex;gap:6px;flex-wrap:wrap}
+.flag{font-size:13px;font-weight:600;padding:2px 8px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.f-stall{color:var(--red)}.f-squash{color:var(--orange)}.f-fwd{color:var(--green)}.f-br{color:var(--blue)}
+.schem{overflow-x:auto;padding:6px max(1vw,8px) 0}
+.schem svg{display:block;width:100%;min-width:980px;height:auto}
+svg text{font-family:"IBM Plex Sans",sans-serif;font-size:13px;fill:var(--ink)}
+svg .val{font-family:"IBM Plex Mono",monospace;font-size:12px;fill:var(--mute);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+svg .small{font-size:11px;fill:var(--mute)}
+.w{fill:none;stroke:var(--wire);stroke-width:1.6;stroke-linejoin:round}
+.w.ctl{stroke:color-mix(in srgb,var(--blue) 45%,var(--wire))}
+.w.on{stroke:var(--ink);stroke-width:2.4}
+.w.ctl.on,.w.br{stroke:var(--blue);stroke-width:3}
+.w.fwd{stroke:var(--green);stroke-width:3.6}
+.w.haz{stroke:var(--red);stroke-width:3.6}
+.w.sq{stroke:var(--orange);stroke-width:3.6}
+.b{fill:var(--blk);stroke:var(--ink);stroke-width:1.4}
+.b.hz{stroke:var(--red);stroke-width:2}.b.fu{stroke:var(--green);stroke-width:2}
+.b.act{fill:color-mix(in srgb,var(--blue) 12%,var(--blk))}
+.b.hz.act{fill:color-mix(in srgb,var(--red) 18%,var(--blk));stroke-width:3.5}
+.b.fu.act{fill:color-mix(in srgb,var(--green) 18%,var(--blk));stroke-width:3.5}
+.b.sqa{fill:color-mix(in srgb,var(--orange) 20%,var(--blk));stroke:var(--orange);stroke-width:3.5}
+.preg{fill:var(--panel);stroke:var(--ink);stroke-width:1.4}
+.tint{transition:fill .25s}
+.pill rect{stroke-width:2}
+.pill .nm{font-weight:700;font-size:13px}
+.pill .in{font-family:"IBM Plex Mono",monospace;font-size:14px;font-weight:600}
+.pill .tag{font-size:12px;font-weight:700}
+@media (prefers-reduced-motion:reduce){.tint{transition:none}}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;padding:14px max(3vw,16px) 40px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+h2{font-size:17px;margin:0 0 8px;letter-spacing:-.01em}
+.col{display:grid;gap:20px;align-content:start}
+#events{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+#events li{padding-left:12px;border-left:3px solid var(--wire);font-size:15px}
+#events li.stall{border-color:var(--red)}#events li.squash{border-color:var(--orange)}#events li.fwd{border-color:var(--green)}#events li.br{border-color:var(--blue)}
+#events code{font-size:14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:14px}
+.gantt td,.gantt th{border:1px solid var(--line);text-align:center;padding:0;height:30px;min-width:40px;font-size:12px;font-weight:600}
+.gantt th{font-weight:600;color:var(--mute);cursor:pointer;font-variant-numeric:tabular-nums}
+.gantt th.now{color:var(--ink);background:color-mix(in srgb,var(--blue) 18%,transparent)}
+.gantt td.now{outline:2px solid var(--blue);outline-offset:-2px}
+.gantt td.lab{text-align:left;padding:0 8px;font-family:"IBM Plex Mono",monospace;font-weight:400;white-space:nowrap;min-width:12em;position:sticky;left:0;background:var(--panel)}
+.gantt td.s{background:color-mix(in srgb,hsl(var(--h) 70% 50%) 18%,var(--blk))}
+.gantt td.st{background:var(--ten);color:var(--red)}
+.gantt td.sq{color:var(--orange);text-decoration:line-through}
+.regs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.reg{display:flex;justify-content:space-between;gap:6px;padding:3px 6px;border-radius:6px;font-size:13px;background:var(--blk);border:1px solid var(--line)}
+.reg b{font-weight:600;color:var(--mute)}
+.reg span{font-family:"IBM Plex Mono",monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+.reg.w{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 14%,var(--blk))}
+.reg.z span{color:var(--mute)}
+.mem td,.mem th{padding:3px 10px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mem th{color:var(--mute);font-weight:600;font-size:13px}
+.mem tr.w td{background:color-mix(in srgb,var(--blue) 14%,transparent)}
+.mem tr.r td{background:color-mix(in srgb,var(--green) 14%,transparent)}
+.src{max-height:420px;overflow:auto;font-size:13px;border:1px solid var(--line);border-radius:8px;background:var(--blk)}
+.src div{display:grid;grid-template-columns:3.6em 3.2em minmax(0,1fr);gap:8px;padding:1px 8px;white-space:pre;font-family:"IBM Plex Mono",monospace}
+.src .pc{color:var(--mute)}
+.src .st{font-weight:700;font-family:"IBM Plex Sans",sans-serif;font-size:12px}
+.src .hot{background:color-mix(in srgb,hsl(var(--h) 70% 50%) 18%,var(--blk))}
+.src .lb{color:var(--blue)}
+.note{font-size:13px;color:var(--mute);margin:8px 0 0}
+.tog{display:flex;gap:4px;align-items:center;font-size:14px;color:var(--mute)}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.bar{position:static}.regs{grid-template-columns:repeat(2,minmax(0,1fr))}.stat b{font-size:20px}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>MIPS pipeline viewer</h1>
+    <p>Step the 5-stage pipeline one clock at a time. Every cycle shown is recorded from the Verilog simulation of <code>rtl/*.v</code>, not re-simulated in the page.</p>
+  </div>
+  <div class="stats" id="stats"></div>
+</header>
+<div class="bar">
+  <select id="prog" aria-label="Test program"></select>
+  <div class="grp">
+    <button id="first" title="First cycle (Home)">|&lt;</button>
+    <button id="back" title="Previous cycle (left arrow)">&lt; Step</button>
+    <button id="play" title="Play / pause (space)" aria-pressed="false">Play</button>
+    <button id="fwd" title="Next cycle (right arrow)">Step &gt;</button>
+    <button id="last" title="Last cycle (End)">&gt;|</button>
+    <button id="nexth" title="Jump to the next stall, squash or forward (N)">Next hazard</button>
+  </div>
+  <span class="cyc" id="cyc"></span>
+  <input type="range" id="slider" min="1" value="1" aria-label="Cycle">
+  <select id="speed" aria-label="Play speed"><option value="900">Slow</option><option value="450" selected>Medium</option><option value="150">Fast</option></select>
+  <span class="tog"><button id="radix" aria-pressed="false" title="Show values in hex or decimal">Hex</button></span>
+  <div class="flags" id="flags"></div>
+</div>
+<div class="schem">
+<svg id="sch" viewBox="0 0 1320 712" role="img" aria-label="Pipelined MIPS datapath with the current cycle highlighted">
+  <g id="tints"></g>
+  <g id="pills"></g>
+  <!-- pipeline registers -->
+  <rect class="preg" x="250" y="130" width="14" height="490"/><rect class="preg" x="600" y="130" width="14" height="490"/>
+  <rect class="preg" x="930" y="130" width="14" height="490"/><rect class="preg" x="1130" y="130" width="14" height="490"/>
+  <text x="257" y="636" text-anchor="middle" class="small">IF/ID</text><text x="607" y="636" text-anchor="middle" class="small">ID/EX</text>
+  <text x="937" y="636" text-anchor="middle" class="small">EX/MEM</text><text x="1137" y="636" text-anchor="middle" class="small">MEM/WB</text>
+  <g id="wires"></g>
+  <!-- IF -->
+  <rect class="b" id="b_pcmux" x="26" y="300" width="22" height="110" rx="8"/>
+  <text x="37" y="319" text-anchor="middle" class="small">0</text><text x="37" y="344" text-anchor="middle" class="small">1</text><text x="37" y="369" text-anchor="middle" class="small">2</text><text x="37" y="394" text-anchor="middle" class="small">3</text>
+  <rect class="b" id="b_pc" x="64" y="330" width="40" height="50"/><text x="84" y="360" text-anchor="middle">PC</text>
+  <rect class="b" x="130" y="320" width="100" height="70"/><text x="180" y="350" text-anchor="middle">Instruction</text><text x="180" y="366" text-anchor="middle">memory</text>
+  <polygon class="b" points="135,222 185,232 185,252 135,262"/><text x="160" y="247" text-anchor="middle" class="small">Add</text>
+  <text x="124" y="257" class="small">4</text>
+  <text id="v_pc" x="84" y="398" text-anchor="middle" class="val"></text>
+  <text id="v_npc" x="20" y="430" class="val"></text>
+  <!-- hazard unit -->
+  <rect class="b hz" id="b_hz" x="400" y="74" width="140" height="40" rx="4"/><text x="470" y="99" text-anchor="middle">Hazard detection</text>
+  <!-- ID -->
+  <circle class="b" id="b_ctl" cx="380" cy="180" r="26"/><text x="380" y="184" text-anchor="middle" class="small">Control</text>
+  <rect class="b hz" id="b_cmux" x="540" y="160" width="18" height="40" rx="7"/>
+  <polygon class="b" points="290,230 336,240 336,260 290,270"/><text x="311" y="254" text-anchor="middle" class="small">Add</text>
+  <text x="283" y="276" class="small">imm&lt;&lt;2</text>
+  <rect class="b" id="b_rf" x="290" y="330" width="110" height="120"/><text x="345" y="392" text-anchor="middle">Registers</text>
+  <text x="295" y="349" class="small">Read 1</text><text x="295" y="409" class="small">Read 2</text><text x="296" y="444" class="small">W data</text><text x="362" y="444" class="small">W reg</text>
+  <rect class="b fu" id="b_ima" x="425" y="335" width="16" height="36" rx="6"/><rect class="b fu" id="b_imb" x="425" y="395" width="16" height="36" rx="6"/>
+  <polygon class="b" id="b_cmp" points="470,368 526,360 526,420 470,412"/><text x="498" y="394" text-anchor="middle" class="small">Compare</text>
+  <path class="b" id="b_and" d="M545,230 h12 a12,12 0 0 1 0,24 h-12 z"/><text x="562" y="226" class="small" text-anchor="middle">And</text>
+  <circle class="b" cx="330" cy="500" r="18"/><text x="330" y="497" text-anchor="middle" class="small">Sign</text><text x="330" y="509" text-anchor="middle" class="small">ext</text>
+  <rect class="b" x="300" y="560" width="56" height="26"/><text x="328" y="578" text-anchor="middle" class="small">J target</text>
+  <text x="440" y="596" class="small">rs rt rd</text>
+  <text id="v_cmp" x="498" y="446" text-anchor="middle" class="val"></text>
+  <!-- EX -->
+  <rect class="b fu" id="b_exa" x="650" y="300" width="18" height="84" rx="7"/><rect class="b fu" id="b_exb" x="650" y="420" width="18" height="84" rx="7"/>
+  <text x="659" y="296" text-anchor="middle" class="small">A</text><text x="659" y="416" text-anchor="middle" class="small">B</text>
+  <rect class="b" x="705" y="440" width="16" height="44" rx="6"/>
+  <polygon class="b" id="b_alu" points="760,320 820,350 820,450 760,480 760,415 774,400 760,385"/><text x="798" y="405" text-anchor="middle" font-weight="700">ALU</text>
+  <rect class="b" id="b_hi" x="845" y="296" width="40" height="22"/><text x="865" y="312" text-anchor="middle" class="small">HI</text>
+  <rect class="b" id="b_lo" x="845" y="326" width="40" height="22"/><text x="865" y="342" text-anchor="middle" class="small">LO</text>
+  <rect class="b" x="897" y="360" width="16" height="60" rx="6"/>
+  <rect class="b" x="820" y="565" width="16" height="36" rx="6"/><text x="828" y="560" text-anchor="middle" class="small">dst</text>
+  <text id="v_alu" x="872" y="440" text-anchor="middle" class="val"></text>
+  <text id="v_movz" x="700" y="540" class="val"></text>
+  <!-- MEM -->
+  <rect class="b" id="b_dm" x="975" y="350" width="110" height="130"/><text x="1030" y="410" text-anchor="middle">Data</text><text x="1030" y="426" text-anchor="middle">memory</text>
+  <text x="980" y="386" class="small">Address</text><text x="980" y="470" class="small">Write data</text>
+  <text id="v_mem" x="1030" y="505" text-anchor="middle" class="val"></text>
+  <!-- WB -->
+  <rect class="b" x="1190" y="320" width="20" height="110" rx="8"/><text x="1200" y="312" text-anchor="middle" class="small">MemToReg</text>
+  <rect class="b" x="1240" y="330" width="18" height="50" rx="7"/><text x="1249" y="324" text-anchor="middle" class="small">jal</text>
+  <text id="v_wb" x="1225" y="470" text-anchor="middle" class="val"></text>
+  <!-- forwarding unit -->
+  <rect class="b fu" id="b_fu" x="690" y="642" width="170" height="36" rx="4"/><text x="775" y="665" text-anchor="middle">Forwarding unit</text>
+</svg>
+</div>
+<main>
+  <div class="col">
+    <section>
+      <h2 id="evh">This cycle</h2>
+      <ul id="events"></ul>
+    </section>
+    <section>
+      <h2>Pipeline timing</h2>
+      <div class="scroll"><table class="gantt" id="gantt"></table></div>
+      <p class="note">Rows are instructions in fetch order; red cells are held by a stall, struck-through cells were squashed. Click a column to jump to that cycle.</p>
+    </section>
+    <section>
+      <h2>Program</h2>
+      <p class="note" id="ptitle" style="margin:0 0 8px"></p>
+      <div class="src" id="src"></div>
+    </section>
+  </div>
+  <div class="col">
+    <section>
+      <h2>Register file <span class="note">after this cycle's clock edge</span></h2>
+      <div class="regs" id="regs"></div>
+    </section>
+    <section>
+      <h2>Data memory <span class="note">non-zero words</span></h2>
+      <div class="scroll"><table class="mem" id="mem"></table></div>
+      <p class="note">Blue: written this cycle. Green: read this cycle.</p>
+    </section>
+    <section>
+      <h2>Where the data comes from</h2>
+      <p class="note" style="margin:0">Each program was assembled, run in Icarus Verilog with <code>tb/tb_mips.v +json=...</code>, and its per-cycle trace embedded here by <code>viz/export_traces.py</code>. The script replays the trace's register and memory writes and checks they equal the CPU's own end-of-run dump and the reference model, so a page that builds is a page that matches the hardware. Rebuild after changing the Verilog with <code>python viz\export_traces.py</code>.</p>
+    </section>
+  </div>
+</main>
+<script>const DATA=/*__TRACE_DATA__*/null;</script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const RN="zero at v0 v1 a0 a1 a2 a3 t0 t1 t2 t3 t4 t5 t6 t7 s0 s1 s2 s3 s4 s5 s6 s7 t8 t9 k0 k1 gp sp fp ra".split(" ");
+const STG=["IF","ID","EX","MEM","WB"];
+const REG=[[10,250],[264,600],[614,930],[944,1130],[1144,1310]];
+// wires: id, class, points
+const W=[
+ ["pc4loop","","215,242 215,190 18,190 18,315 26,315"],["brt","","336,250 346,250 346,140 10,140 10,340 26,340"],
+ ["jr","","448,353 448,540 22,540 22,365 26,365"],["jmp","","356,573 366,573 366,600 14,600 14,390 26,390"],
+ ["pcmux","","48,355 64,355"],["pcim","","104,355 130,355"],["pcadd","","116,355 116,232 135,232"],["four","","128,252 135,252"],
+ ["imifid","","230,355 250,355"],["addifid","","185,242 250,242"],["pcsrc","ctl","569,242 585,242 585,124 37,124 37,300"],
+ ["hzpc","ctl","400,94 84,94 84,330"],["hzifid","ctl","400,104 257,104 257,130"],["hzctl","ctl","530,114 530,140 549,140 549,160"],
+ ["brres","ctl","614,250 625,250 625,84 540,84"],["bus","","264,355 280,355 280,175"],["bus2","","280,355 280,590"],
+ ["bushz","ctl","280,175 280,118 430,118 430,114"],["busctl","","280,180 354,180"],["pc4badd","","264,242 290,242"],["immbadd","","280,262 290,262"],
+ ["pc4idex","","270,242 270,222 600,222"],["ctlmux","ctl","406,180 540,180"],["cmuxidex","ctl","558,180 600,180"],
+ ["ctland","ctl","380,206 380,236 545,236"],["cmpand","ctl","526,390 534,390 534,248 545,248"],["andidex","ctl","585,242 600,242"],
+ ["r1","","280,345 290,345"],["r2","","280,405 290,405"],["rd1","","400,345 425,345"],["rd1x","","404,345 404,314 600,314"],
+ ["rd2","","400,405 425,405"],["rd2x","","408,405 408,434 600,434"],["macmp","","441,353 455,353 455,375 470,375"],["mbcmp","","441,413 455,413 455,405 470,405"],
+ ["idfa","","955,390 955,606 418,606 418,361 425,361"],["idfb","","955,390 955,606 418,606 418,421 425,421"],
+ ["bse","","280,500 312,500"],["seidex","","348,500 600,500"],["busj","","280,573 300,573"],["rrd","","280,585 600,585"],
+ ["exa0","","614,314 650,314"],["exb0","","614,434 650,434"],
+ ["fma","","944,390 955,390 955,622 636,622 636,354 650,354"],["fmb","","944,390 955,390 955,630 644,630 644,474 650,474"],
+ ["fpa","","636,374 650,374"],["fpb","","644,494 650,494"],
+ ["fwa","","628,700 628,334 650,334"],["fwb","","624,700 624,454 650,454"],
+ ["wbloop","","1258,355 1300,355 1300,700 345,700 345,450"],["wreg","","1144,583 1290,583 1290,690 380,690 380,450"],
+ ["mbsrc","","668,462 690,462 690,452 705,452"],["immsrc","","614,500 695,500 695,474 705,474"],["store","","680,462 680,545 930,545"],
+ ["maalu","","668,342 740,342 740,350 760,350"],["srcalu","","721,462 745,462 745,450 760,450"],["alures","","820,400 897,400"],
+ ["resexm","","913,390 930,390"],["aluhi","","830,400 830,307 845,307"],["alulo","","830,337 845,337"],
+ ["himux","","885,307 890,307 890,375 897,375"],["lomux","","885,337 890,337"],["rrdst","","614,585 820,585"],["dstexm","","836,583 930,583"],
+ ["dstmem","","944,583 1130,583"],["ctlex","ctl","614,180 930,180"],["ctlmem","ctl","944,180 1130,180"],["ctlwb","ctl","1144,180 1200,180 1200,320"],
+ ["ctldm","ctl","1010,180 1010,350"],["pc4ex","","614,222 930,222"],["pc4mem","","944,222 1130,222"],["pc4wb","","1144,222 1232,222 1232,365 1240,365"],
+ ["addr","","944,390 975,390"],["alupass","","965,390 965,330 1130,330"],["mstore","","944,545 970,545 970,455 975,455"],["rdata","","1085,420 1130,420"],
+ ["wbalu","","1144,330 1180,330 1180,335 1190,335"],["wbrd","","1144,420 1165,420 1165,360 1190,360"],["wbh","","1165,385 1190,385"],["wbb","","1165,410 1190,410"],
+ ["wbjal","","1210,375 1225,375 1225,345 1240,345"]];
+$("wires").innerHTML=W.map(([id,c,p])=>`<polyline id="w_${id}" class="w ${c}" points="${p}"/>`).join("")+
+ [[116,355],[215,242],[270,242],[280,355],[280,345],[280,405],[280,500],[280,573],[404,345],[408,405],[448,353],[955,390],[965,390],[680,462],[830,400],[1165,420],[585,242],[955,606],[280,262],[830,337],[1165,385]].map(([x,y])=>`<circle cx="${x}" cy="${y}" r="3" fill="var(--ink)"/>`).join("");
+$("tints").innerHTML=REG.map(([a,b],i)=>`<rect class="tint" id="t${i}" x="${a}" y="62" width="${b-a}" height="648" fill="transparent"/>`).join("");
+$("pills").innerHTML=REG.map(([a,b],i)=>`<g class="pill" id="p${i}"><rect x="${a+2}" y="4" width="${b-a-4}" height="54" rx="8"/><text class="nm" x="${a+12}" y="22">${STG[i]}</text><text class="tag" id="pt${i}" x="${b-10}" y="22" text-anchor="end"></text><text class="in" id="pi${i}" x="${a+12}" y="46"></text></g>`).join("");
+
+let P=null,R=[],cur=0,hex=true,timer=null,inst=[],stageInst=[],LST={};
+const F=k=>P.fields.indexOf(k);
+const u32=v=>v>>>0, s32=v=>v|0;
+const fmt=v=>hex?"0x"+u32(v).toString(16).padStart(8,"0"):String(s32(v));
+const fmtA=v=>"0x"+u32(v).toString(16);
+const asmAt=pc=>LST[pc]?LST[pc].asm:"nop";
+const mn=pc=>asmAt(pc).split(" ")[0];
+const hue=pc=>(pc/4*47+200)%360;
+const NO_RS=new Set(["lui","sll","srl","sra","rotr","seb","seh","mfhi","mflo","j","jal","nop","halt"]);
+const USE_RT=new Set(["add","addu","sub","and","or","xor","nor","slt","sltu","movz","movn","sllv","srlv","srav","rotrv","sll","srl","sra","rotr","seb","seh","mult","multu","madd","msub","mul","sw","sh","sb","beq","bne"]);
+const BR=new Set(["beq","bne","blez","bgtz","bltz","bgez"]);
+const regOf=(pc,f)=>{const w=LST[pc]?LST[pc].w:0;return f=="rs"?(w>>>21)&31:(w>>>16)&31};
+
+function load(i){
+  P=DATA.programs[i];LST={};P.listing.forEach(l=>LST[l.pc]=l);
+  const idx={};P.fields.forEach((f,k)=>idx[f]=k);
+  R=P.rows.map(r=>{const o={};for(const f in idx)o[f]=r[idx[f]];return o});
+  // follow every fetch through the pipeline (same rules as the hardware: stall holds PC and IF/ID, squash or stall bubbles ID/EX)
+  inst=[];stageInst=[];
+  const mk=(pc,c)=>{inst.push({pc,cells:{},sq:-1});return inst.length-1};
+  R.forEach((r,k)=>{
+    let s;
+    if(k==0)s=[mk(r.pc),null,null,null,null];
+    else{const p=R[k-1],q=stageInst[k-1];
+      s=[p.stall?q[0]:mk(r.pc),p.stall?q[1]:q[0],(p.stall||p.squash)?null:q[1],q[2],q[3]];}
+    stageInst.push(s);
+    s.forEach((id,st)=>{if(id!=null)inst[id].cells[k]=st});
+    if(r.squash&&s[1]!=null)inst[s[1]].sq=k;
+  });
+  // sanity: tracked instance matches the pc the hardware reports in each stage
+  R.forEach((r,k)=>{const s=stageInst[k];[["id",1],["ex",2],["mem",3],["wb",4]].forEach(([f,st])=>{if(r[f][2]==1&&(s[st]==null||inst[s[st]].pc!=u32(r[f][0])))console.warn("trace mismatch",P.name,k,f)})});
+  const st=P.stats,cpi=((st.cycles-4)/st.instructions).toFixed(2);
+  $("stats").innerHTML=[[st.instructions,"instructions"],[st.cycles,"cycles"],[cpi,"CPI"],[st.stalls,"stall cycles"],[st.squashes,"squashes"]].map(([v,l])=>`<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
+  $("ptitle").textContent=P.title;
+  $("slider").max=R.length;
+  $("src").innerHTML=P.listing.map(l=>`<div id="L${l.pc}"><span class="pc">${l.pc.toString(16).padStart(3,"0")}</span><span class="st" id="S${l.pc}"></span><span>${l.label?`<span class="lb">${esc(l.label)}:</span> `:""}${esc(l.asm)}</span></div>`).join("");
+  try{history.replaceState(null,"","#"+P.name.replace(/_/g,"-"))}catch(e){}
+  go(0);
+}
+const occ=(r,st)=>st==0?1:r[["","id","ex","mem","wb"][st]][2];
+function stageText(r,k,st){
+  const o=occ(r,st),pc=st==0?r.pc:u32(r[["","id","ex","mem","wb"][st]][0]);
+  if(o==0)return{t:"(empty)",pc:null};
+  if(o==2)return{t:"bubble (stall)",pc:null,b:"st"};
+  if(o==3)return{t:"bubble (squash)",pc:null,b:"sq"};
+  return{t:asmAt(pc),pc};
+}
+function usedFwd(r){
+  const ex=occ(r,2)==1?u32(r.ex[0]):null,id=occ(r,1)==1?u32(r.id[0]):null;
+  const em=ex==null?"":mn(ex),im=id==null?"":mn(id);
+  return{a:ex!=null&&!NO_RS.has(em)&&r.fa>0,b:ex!=null&&USE_RT.has(em)&&r.fb>0,
+    ia:id!=null&&(BR.has(im)||im=="jr")&&r.fida&&!r.stall,ib:id!=null&&(im=="beq"||im=="bne")&&r.fidb&&!r.stall,em,im,ex,id};
+}
+function set(id,cls,on){const e=$(id);if(e)e.classList.toggle(cls,!!on)}
+function draw(){
+  const r=R[cur],k=cur,f=usedFwd(r);
+  // pills + tints
+  for(let st=0;st<5;st++){
+    const x=stageText(r,k,st),g=$("p"+st),rc=g.querySelector("rect");
+    const maxc=Math.floor((REG[st][1]-REG[st][0]-24)/8.6);
+    $("pi"+st).textContent=x.t.length>maxc?x.t.slice(0,maxc-1)+"…":x.t;
+    let tag="",tc="var(--mute)";
+    if(st==0&&r.stall){tag="held";tc="var(--red)"}
+    if(st==1&&r.stall){tag="STALL";tc="var(--red)"}
+    if(st==1&&r.squash){tag="SQUASH";tc="var(--orange)"}
+    if(st==1&&!r.stall&&!r.squash&&r.pcsrc){tag="TAKEN";tc="var(--blue)"}
+    if(x.pc!=null&&!tag)tag="pc "+fmtA(x.pc);
+    $("pt"+st).textContent=tag;$("pt"+st).style.fill=tc;
+    if(x.pc!=null){const h=hue(x.pc);rc.style.fill=`color-mix(in srgb,hsl(${h} 70% 50%) 16%,var(--blk))`;rc.style.stroke=`hsl(${h} 65% 45%)`;$("t"+st).style.fill=`hsl(${h} 70% 50% / .06)`}
+    else{rc.style.fill="var(--panel)";rc.style.stroke=x.b=="st"?"var(--red)":x.b=="sq"?"var(--orange)":"var(--line)";$("t"+st).style.fill="transparent"}
+  }
+  // wires
+  document.querySelectorAll("#wires .w").forEach(e=>e.classList.remove("on","fwd","haz","sq","br"));
+  const on=(ids,c="on")=>ids.forEach(i=>set("w_"+i,c,1));
+  on(["pcmux","pcim","pcadd","four","imifid","addifid","bus","bus2","busctl","ctlmux","r1","r2","rd1","rd2","macmp","mbcmp"]);
+  if(!r.stall)on([["pc4loop","brt","jr","jmp"][r.pcsrc]],r.pcsrc?"br":"on");
+  if(r.pcsrc&&!r.stall)on(["pcsrc","ctland","cmpand"],"br");
+  if(occ(r,2)==1){on(["exa0","exb0","maalu","srcalu","alures","resexm","ctlex","pc4ex","rrdst","dstexm","mbsrc","immsrc"]);if(r.hiw)on(["aluhi"]);if(r.low)on(["alulo"]);if(/^mf/.test(f.em))on(["himux","lomux"]);if(/^s[bhw]$/.test(f.em))on(["store"])}
+  if(occ(r,3)==1){on(["addr","alupass","ctlmem","pc4mem","dstmem"]);if(r.mw)on(["mstore","ctldm"]);if(r.mr)on(["rdata","ctldm"])}
+  if(r.we&&r.wa){on(["wbloop","wreg","ctlwb","wbjal"]);on([r.wjal?"pc4wb":r.wsel?"wbrd":"wbalu"]);if(r.wsel==2)on(["wbh"]);if(r.wsel==3)on(["wbb"])}
+  if(r.stall)on(["hzpc","hzifid","hzctl","bushz"],"haz");
+  if(r.squash)on(["brres","hzctl"],"sq");
+  if(f.a)on([r.fa==1?"fwa":"fma"].concat(r.fa==3?["fpa"]:[]),"fwd");
+  if(f.b)on([r.fb==1?"fwb":"fmb"].concat(r.fb==3?["fpb"]:[]),"fwd");
+  if(f.ia)on(["idfa"],"fwd");if(f.ib)on(["idfb"],"fwd");
+  set("b_hz","act",r.stall);set("b_cmux","sqa",r.squash);set("b_cmux","act",r.stall&&!r.squash);
+  set("b_fu","act",f.a||f.b||f.ia||f.ib);set("b_exa","act",f.a);set("b_exb","act",f.b);set("b_ima","act",f.ia);set("b_imb","act",f.ib);
+  set("b_dm","act",occ(r,3)==1&&(r.mr||r.mw));set("b_hi","act",r.hiw);set("b_lo","act",r.low);set("b_rf","act",r.we&&r.wa);
+  set("b_pcmux","act",r.pcsrc&&!r.stall);
+  // values on the drawing
+  $("v_pc").textContent=fmtA(r.pc);
+  $("v_npc").textContent=r.stall?"PC held":"next "+fmtA(r.npc);
+  const isBr=f.id!=null&&(BR.has(f.im)||f.im=="jr"||f.im=="j"||f.im=="jal");
+  $("v_cmp").textContent=isBr&&!r.stall&&!r.squash?(r.pcsrc?"taken":"not taken"):"";
+  $("v_alu").textContent=occ(r,2)==1?"= "+fmt(r.exres):"";
+  $("v_movz").textContent=r.mov&&occ(r,2)==1?(r.exrw?"move happens":"move cancelled"):"";
+  $("v_mem").textContent=occ(r,3)==1&&(r.mr||r.mw)?(r.mw?"store":"load")+" @ "+fmtA(r.maddr):"";
+  $("v_wb").textContent=r.we&&r.wa?"$"+RN[r.wa]+" = "+fmt(r.wd):"";
+  // flags
+  const fl=[];if(r.stall)fl.push(["stall","Stall"]);if(r.squash)fl.push(["squash","Squash"]);if(f.a||f.b||f.ia||f.ib)fl.push(["fwd","Forwarding"]);if(r.pcsrc&&!r.stall)fl.push(["br","PC redirect"]);
+  $("flags").innerHTML=fl.map(([c,t])=>`<span class="flag f-${c}">${t}</span>`).join("");
+  $("cyc").textContent=`Cycle ${r.c} of ${R.length}`;$("slider").value=k+1;
+  events(r,f);gantt();regsMem();srcMarks();
+}
+function events(r,f){
+  const L=[],ins=pc=>`<code>${esc(asmAt(pc))}</code>`;
+  const id=f.id,ex=f.ex,memi=occ(r,3)==1?u32(r.mem[0]):null,wbi=occ(r,4)==1?u32(r.wb[0]):null;
+  if(r.stall){
+    let why="";const rs=regOf(id,"rs"),rt=regOf(id,"rt");
+    if(r.lu)why=`Load-use hazard: ${ins(ex)} in EX is loading a register that ${ins(id)} in ID needs, and the data only exists after MEM.`;
+    else if(r.brex)why=`Branch operand not ready: ${ins(id)} decides in ID, but ${ins(ex)} in EX is still computing its operand.`;
+    else if(r.brmem)why=`Branch operand not ready: ${ins(id)} decides in ID, but ${ins(memi)} in MEM is still loading its operand.`;
+    L.push(["stall",`${why} The hazard unit holds the PC and IF/ID and sends a bubble into EX.`]);
+  }
+  if(r.squash)L.push(["squash",`${ins(u32(r.ex[0]))} (now in EX) redirected the PC last cycle, so ${id!=null?ins(id):"the instruction"} in ID came from the wrong path. EX_BranchResult tells the hazard unit to zero its control signals (no delay slot).`]);
+  if(id!=null&&!r.stall&&!r.squash){
+    if(BR.has(f.im))L.push(["br",`${ins(id)} compares in ID: ${fmt(r.ida)} vs ${fmt(r.idb)}, ${r.pcsrc?`<b>taken</b>, next PC ${fmtA(r.npc)}`:"not taken"}.`]);
+    else if(f.im=="j"||f.im=="jal"||f.im=="jr")L.push(["br",`${ins(id)} sets the next PC to ${fmtA(r.npc)} from ID.`]);
+  }
+  const nm={1:"MEM/WB (value being written back)",2:"EX/MEM (ALU result one instruction ahead)",3:"EX/MEM (PC+4 of a jal)"};
+  if(f.a)L.push(["fwd",`EX operand A <code>$${RN[regOf(ex,"rs")]}</code> of ${ins(ex)} is forwarded from ${nm[r.fa]}: ${fmt(r.exa)}.`]);
+  if(f.b)L.push(["fwd",`EX operand B <code>$${RN[regOf(ex,"rt")]}</code> of ${ins(ex)} is forwarded from ${nm[r.fb]}: ${fmt(r.exb)}.`]);
+  if(f.ia)L.push(["fwd",`Comparator input A <code>$${RN[regOf(id,"rs")]}</code> is forwarded from EX/MEM into ID: ${fmt(r.ida)}.`]);
+  if(f.ib)L.push(["fwd",`Comparator input B <code>$${RN[regOf(id,"rt")]}</code> is forwarded from EX/MEM into ID: ${fmt(r.idb)}.`]);
+  L.push(["",`IF fetches ${ins(r.pc)} from ${fmtA(r.pc)}${r.stall?" (and will fetch it again)":""}.`]);
+  if(ex!=null){
+    let t=`EX: ${ins(ex)}`;
+    if(r.hiw||r.low)t+=` writes ${r.hiw&&r.low?"HI:LO":r.hiw?"HI":"LO"} = 0x${r.hiw&&r.low?r.alu64:r.hiw?r.alu64.slice(0,8):r.alu64.slice(8)}`;
+    else if(r.mov)t+=` checks <code>$${RN[regOf(ex,"rt")]}</code> ${f.em=="movz"?"= 0":"≠ 0"}: ${r.exrw?"move happens":"move cancelled, RegWrite turned off"}`;
+    else if(f.em!="halt")t+=` computes ${fmt(r.exres)}`;
+    L.push(["",t+"."]);
+  }
+  if(memi!=null&&(r.mr||r.mw))L.push(["",r.mw?`MEM: ${ins(memi)} writes ${fmt(r.mwdata)} at ${fmtA(r.maddr)}.`:`MEM: ${ins(memi)} reads ${fmtA(r.maddr)}.`]);
+  if(wbi!=null)L.push(["",r.we&&r.wa?`WB: ${ins(wbi)} writes <code>$${RN[r.wa]}</code> = ${fmt(r.wd)}${r.wjal?" (return address)":""}.`:mn(wbi)=="halt"?"WB: halt reaches the end of the pipeline, the testbench stops here.":`WB: ${ins(wbi)} writes no register.`]);
+  $("evh").textContent=`Cycle ${r.c}`;
+  $("events").innerHTML=L.map(([c,t])=>`<li class="${c}">${t}</li>`).join("");
+}
+function gantt(){
+  const N=Math.min(18,R.length),w0=Math.max(0,Math.min(cur-5,R.length-N)),w1=w0+N-1;
+  const rows=inst.map((x,i)=>[x,i]).filter(([x])=>Object.keys(x.cells).some(c=>c>=w0&&c<=w1)&&Object.keys(x.cells).some(c=>c>=cur-4&&c<=cur+6)).slice(0,14);
+  let h=`<tr><th></th>${Array.from({length:N},(_,j)=>`<th data-c="${w0+j}" class="${w0+j==cur?"now":""}">${w0+j+1}</th>`).join("")}</tr>`;
+  h+=rows.map(([x])=>`<tr style="--h:${hue(x.pc)}"><td class="lab">${esc(asmAt(x.pc))}</td>${Array.from({length:N},(_,j)=>{const c=w0+j,st=x.cells[c];if(st==null)return`<td class="${c==cur?"now":""}"></td>`;
+    const held=R[c].stall&&st<=1,sq=x.sq==c;return`<td class="s ${held?"st":""} ${sq?"sq":""} ${c==cur?"now":""}">${STG[st]}</td>`}).join("")}</tr>`).join("");
+  $("gantt").innerHTML=h;
+}
+function stateAt(k){
+  const g=new Array(32).fill(0),m={};
+  for(let i=0;i<=k;i++){const r=R[i];if(r.we&&r.wa)g[r.wa]=r.wd;if(r.mword)m[r.mword[0]]=r.mword[1]}
+  return{g,m};
+}
+function regsMem(){
+  const r=R[cur],{g,m}=stateAt(cur);
+  const hi=r.hiw?parseInt(r.alu64.slice(0,8),16):r.hi,lo=r.low?parseInt(r.alu64.slice(8),16):r.lo;
+  $("regs").innerHTML=g.map((v,i)=>`<div class="reg ${r.we&&r.wa==i&&i?"w":""} ${v?"":"z"}"><b>$${RN[i]}</b><span>${fmt(v)}</span></div>`).join("")+
+    `<div class="reg ${r.hiw?"w":""}"><b>HI</b><span>${fmt(hi)}</span></div><div class="reg ${r.low?"w":""}"><b>LO</b><span>${fmt(lo)}</span></div>`;
+  const ra=occ(r,3)==1&&r.mr?u32(r.maddr)&~3:-1,wa=r.mword?r.mword[0]:-1;
+  const ks=Object.keys(m).map(Number).filter(a=>m[a]||a==wa).sort((a,b)=>a-b);
+  if(ra>=0&&!ks.includes(ra)){ks.push(ra);ks.sort((a,b)=>a-b)}
+  $("mem").innerHTML=ks.length?`<tr><th>Address</th><th>Hex</th><th>Decimal</th></tr>`+ks.map(a=>{const v=m[a]||0;return`<tr class="${a==wa?"w":a==ra?"r":""}"><td class="mono">${fmtA(a)}</td><td class="mono">0x${u32(v).toString(16).padStart(8,"0")}</td><td class="mono">${s32(v)}</td></tr>`}).join(""):`<tr><td style="text-align:left;color:var(--mute)">All zero so far.</td></tr>`;
+}
+function srcMarks(){
+  document.querySelectorAll("#src .hot").forEach(e=>{e.classList.remove("hot");e.style.removeProperty("--h")});
+  document.querySelectorAll("#src .st").forEach(e=>e.textContent="");
+  const r=R[cur];let first=null;
+  for(let st=0;st<5;st++){if(occ(r,st)!=1)continue;const pc=st==0?r.pc:u32(r[["","id","ex","mem","wb"][st]][0]);const row=$("L"+pc);if(!row)continue;
+    row.classList.add("hot");row.style.setProperty("--h",hue(pc));const s=$("S"+pc);s.textContent=s.textContent?s.textContent+"/"+STG[st]:STG[st];if(st==2||first==null)first=row}
+  const box=$("src");if(first){const t=first.offsetTop-box.offsetTop;if(t<box.scrollTop||t>box.scrollTop+box.clientHeight-40)box.scrollTop=t-box.clientHeight/2}
+}
+function go(k){cur=Math.max(0,Math.min(R.length-1,k));draw()}
+function stop(){clearInterval(timer);timer=null;$("play").textContent="Play";$("play").setAttribute("aria-pressed","false")}
+function play(){if(timer)return stop();if(cur>=R.length-1)go(0);$("play").textContent="Pause";$("play").setAttribute("aria-pressed","true");timer=setInterval(()=>{if(cur>=R.length-1)return stop();go(cur+1)},+$("speed").value)}
+function nextHaz(){for(let k=cur+1;k<R.length;k++){const r=R[k],save=cur;cur=k;const f=usedFwd(r);cur=save;if(r.stall||r.squash||f.a||f.b||f.ia||f.ib)return go(k)}go(R.length-1)}
+$("prog").innerHTML=DATA.programs.map((p,i)=>`<option value="${i}">${esc(p.name.replace(/_/g," "))}</option>`).join("");
+$("prog").onchange=e=>{stop();load(+e.target.value)};
+$("first").onclick=()=>{stop();go(0)};$("last").onclick=()=>{stop();go(R.length-1)};
+$("back").onclick=()=>{stop();go(cur-1)};$("fwd").onclick=()=>{stop();go(cur+1)};
+$("play").onclick=play;$("nexth").onclick=()=>{stop();nextHaz()};
+$("speed").onchange=()=>{if(timer){stop();play()}};
+$("slider").oninput=e=>{stop();go(+e.target.value-1)};
+$("radix").onclick=e=>{hex=!hex;e.target.textContent=hex?"Hex":"Decimal";draw()};
+$("gantt").onclick=e=>{const c=e.target.closest("th[data-c]");if(c){stop();go(+c.dataset.c)}};
+document.addEventListener("keydown",e=>{if(e.target.closest("select,input"))return;
+  if(e.key=="ArrowRight"){stop();go(cur+1);e.preventDefault()}else if(e.key=="ArrowLeft"){stop();go(cur-1);e.preventDefault()}
+  else if(e.key==" "&&!e.target.closest("button")){play();e.preventDefault()}else if(e.key=="Home"){stop();go(0)}else if(e.key=="End"){stop();go(R.length-1)}
+  else if(e.key=="n"||e.key=="N"){stop();nextHaz()}});
+const fromHash=()=>{const h=location.hash.slice(1).replace(/-/g,"_");const i=DATA.programs.findIndex(p=>p.name==h);return i<0?3:i};
+window.addEventListener("hashchange",()=>{const i=fromHash();if(DATA.programs[i]!==P){$("prog").value=i;stop();load(i)}});
+const i0=fromHash(),fresh=!location.hash;$("prog").value=i0;load(i0);if(fresh)nextHaz();
+}
+</script>
+</body>
+</html>
